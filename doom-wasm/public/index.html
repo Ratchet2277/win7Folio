@@ -1,10 +1,96 @@
 <!doctype html>
-<html lang="en">
+<html lang="fr">
   <head>
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
-    <title>Doom WASM</title>
-    <style>html,body,iframe{margin:0;width:100%;height:100%;border:0;background:#000;color:#fff}body{display:grid;place-items:center;font:16px sans-serif}</style>
+    <title>DOOM Shareware</title>
+    <style>
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        margin: 0;
+        overflow: hidden;
+        background: #000;
+      }
+
+      body {
+        display: grid;
+        place-items: center;
+      }
+
+      canvas {
+        display: block;
+        width: min(100vw, calc(100vh * 4 / 3));
+        height: min(100vh, calc(100vw * 3 / 4));
+        background: #000;
+        outline: none;
+      }
+
+      #status {
+        position: fixed;
+        inset: 1rem;
+        display: grid;
+        place-items: center;
+        color: #fff;
+        font: 16px sans-serif;
+        text-align: center;
+      }
+
+      #status[hidden] {
+        display: none;
+      }
+    </style>
   </head>
-  <body>Doom WASM files are not installed yet. Copy the compiled distribution into <code>doom-wasm/public/</code>.</body>
+  <body>
+    <canvas id="canvas" width="800" height="600" tabindex="0" oncontextmenu="event.preventDefault()"></canvas>
+    <div id="status" role="status">Chargement de DOOM…</div>
+    <script>
+      const canvas = document.getElementById('canvas');
+      const status = document.getElementById('status');
+      let started = false;
+      const showError = (reason) => {
+        status.hidden = false;
+        status.textContent = `Impossible de démarrer DOOM : ${reason || 'erreur de chargement'}`;
+      };
+
+      var Module = {
+        canvas,
+        noInitialRun: true,
+        preRun: () => {
+          Module.FS.createPreloadedFile('', 'doom1.wad', 'doom1.wad', true, true);
+          Module.FS.createPreloadedFile('', 'default.cfg', 'default.cfg', true, true);
+        },
+        onRuntimeInitialized: () => {
+          if (started) {
+            return;
+          }
+
+          started = true;
+          status.hidden = true;
+          canvas.focus();
+          try {
+            callMain(['-iwad', 'doom1.wad', '-window', '-nogui', '-config', 'default.cfg', '-servername', 'doomflare', '-nodes', '4']);
+          } catch (error) {
+            showError(error.message);
+          }
+        },
+        onAbort: showError,
+        printErr: (text) => console.error(text),
+        setStatus: (text) => {
+          if (!text || /^running(?:\.{3})?$/i.test(text.trim())) {
+            status.hidden = true;
+            return;
+          }
+
+          status.hidden = false;
+          status.textContent = text;
+        },
+      };
+
+      canvas.addEventListener('pointerdown', () => canvas.focus());
+      window.addEventListener('error', (event) => showError(event.message));
+    </script>
+    <script src="websockets-doom.js"></script>
+  </body>
 </html>

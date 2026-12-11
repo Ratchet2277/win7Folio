@@ -1,4 +1,10 @@
 services:
+  documents:
+    command: node --watch documents/server.mjs
+    volumes:
+      - ./documents:/app/documents:ro
+      - ./shared:/app/shared:ro
+
   portfolio:
     build:
       target: development

@@ -9,7 +9,7 @@ services:
   doom-wasm:
     restart: unless-stopped
 
-  collabora:
+  onlyoffice:
     restart: unless-stopped
 
   documents:

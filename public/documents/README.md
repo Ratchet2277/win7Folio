@@ -1,6 +1,6 @@
 # Documents
 
-Placez ici les documents à afficher dans Collabora : DOCX, DOC, ODT, PPTX,
+Placez ici les documents à afficher dans OnlyOffice : DOCX, DOC, ODT, PPTX,
 PPT, ODP, XLSX, XLS, ODS, PDF, etc. Les sous-dossiers sont pris en charge.
 Ils apparaissent automatiquement dans `C:/User/Documents` et s’ouvrent dans
 une fenêtre en lecture seule. Les nouveaux fichiers sont détectés en dev ;

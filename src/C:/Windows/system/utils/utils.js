@@ -2,20 +2,25 @@ export const typeOf = (x) => toString.call(x).match(/\s([a-zA-Z]+)/)[1];
 
 export const each = (obj, cb) => (typeOf(obj) === 'Object' ? Object.keys(obj).forEach((key) => cb(key, obj[key])) : obj.forEach(cb));
 
-export const asyncEach = (obj, cb) => new Promise((resolve) => {
+export const asyncEach = (obj, cb) => new Promise((resolve, reject) => {
   const keys = typeOf(obj) === 'Object' ? Object.keys(obj) : obj;
-  const doAction = (index) => cb(
-    ...(
-      typeOf(obj) === 'Object' ? [obj[keys[index]], keys[index]] : [keys[index], index]
-    ),
-  ).then(() => {
-    if (index === keys.length - 1) {
-      resolve();
-    } else {
-      doAction(index + 1);
-    }
-  });
-  doAction(0);
+  const doAction = (index) => Promise.resolve()
+    .then(() => cb(
+      ...(
+        typeOf(obj) === 'Object' ? [obj[keys[index]], keys[index]] : [keys[index], index]
+      ),
+    ))
+    .then(() => {
+      if (index === keys.length - 1) {
+        resolve();
+      } else {
+        return doAction(index + 1);
+      }
+      return undefined;
+    })
+    .catch(reject);
+  if (!keys.length) resolve();
+  else doAction(0);
 });
 
 export const offsetTo = (el, parent) => {

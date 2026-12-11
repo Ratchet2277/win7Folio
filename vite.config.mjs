@@ -13,9 +13,25 @@ export default defineConfig({
     strictPort: true,
     proxy: {
       '/api/office': { target: 'http://documents:3000', changeOrigin: true },
-      '/browser': { target: 'http://collabora:9980' },
-      '/hosting': { target: 'http://collabora:9980' },
-      '/cool': { target: 'http://collabora:9980', ws: true },
+      '/doom/': {
+        target: 'http://doom-wasm',
+        changeOrigin: true,
+        rewrite: (requestPath) => requestPath.replace(/^\/doom/, ''),
+      },
+      '/onlyoffice': {
+        target: 'http://onlyoffice',
+        changeOrigin: true,
+        ws: true,
+        rewrite: (requestPath) => requestPath.replace(/^\/onlyoffice/, ''),
+        configure: (proxy) => {
+          const setForwardedHeaders = (proxyRequest, request) => {
+            proxyRequest.setHeader('X-Forwarded-Host', `${request.headers.host}/onlyoffice`);
+            proxyRequest.setHeader('X-Forwarded-Proto', request.headers['x-forwarded-proto'] || 'http');
+          };
+          proxy.on('proxyReq', setForwardedHeaders);
+          proxy.on('proxyReqWs', setForwardedHeaders);
+        },
+      },
     },
   },
   plugins: [

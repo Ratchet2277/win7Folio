@@ -6,6 +6,8 @@
   "private": true,
   "scripts": {
     "test:documents": "node --test documents/server.test.mjs",
+    "test:fs": "node --test shared/filesystem.test.mjs",
+    "test:doom": "node --test doom-wasm/launcher.test.mjs",
     "dev": "vite",
     "build": "vite build",
     "serve": "vite preview",

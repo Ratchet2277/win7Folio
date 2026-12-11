@@ -1,6 +1,6 @@
 {
   "icon": "C:/Windows/system/icons/doom.png",
-  "url": "http://localhost:8080/",
+  "url": "/doom/",
   "width": 1024,
   "height": 768
 }

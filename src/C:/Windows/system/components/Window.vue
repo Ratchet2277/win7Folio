@@ -59,6 +59,11 @@
       :file="window.fsData.file"
       :wm-id="window.id"
     />
+    <div
+      v-if="!focused"
+      :class="$style.inactiveContent"
+      aria-hidden="true"
+    />
   </div>
 </template>
 
@@ -317,6 +322,14 @@ export default {
         '&.no-border': {
           border: 0,
         },
+      }),
+      className('inactiveContent', {
+        position: 'absolute',
+        zIndex: 1,
+        top: '32px',
+        right: '5px',
+        bottom: '5px',
+        left: '5px',
       }),
     ];
   },

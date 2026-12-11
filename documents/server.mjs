@@ -4,22 +4,24 @@ import { createReadStream } from 'node:fs';
 import { realpath, stat } from 'node:fs/promises';
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { pipeline } from 'node:stream/promises';
-import { isOfficeDocument, officeExtension, officeTypes } from '../shared/office.mjs';
+import { isOfficeDocument, officeDocumentType, officeExtension, officeTypes } from '../shared/office.mjs';
 
 const root = await realpath(process.env.DOCUMENTS_ROOT || 'public/documents');
 const userRoot = process.env.USER_DOCUMENTS_ROOT ? await realpath(process.env.USER_DOCUMENTS_ROOT) : null;
 const secret = randomBytes(32);
-const collabora = process.env.COLLABORA_INTERNAL_URL || 'http://collabora:9980';
-const wopiBase = process.env.WOPI_BASE_URL || 'http://documents:3000';
+const jwtSecret = process.env.ONLYOFFICE_JWT_SECRET || 'win7folio-development-secret';
+const documentsUrl = process.env.DOCUMENTS_INTERNAL_URL || 'http://documents:3000';
 const lifetime = 60 * 60 * 1000;
-
-const escapeHtml = (value) => String(value).replace(/[&<>"']/g, (char) => ({
-  '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
-}[char]));
 
 const fail = (status, message) => Object.assign(new Error(message), { status });
 const signature = (value) => createHmac('sha256', secret).update(value).digest('base64url');
 const issueToken = (id, expiry) => `${expiry}.${signature(`${id}:${expiry}`)}`;
+const jwt = (payload) => {
+  const encodedHeader = Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url');
+  const encodedPayload = Buffer.from(JSON.stringify(payload)).toString('base64url');
+  const value = `${encodedHeader}.${encodedPayload}`;
+  return `${value}.${createHmac('sha256', jwtSecret).update(value).digest('base64url')}`;
+};
 
 const validToken = (id, token) => {
   const [expiry, supplied, extra] = String(token || '').split('.');
@@ -51,27 +53,6 @@ const resolveSource = async (source) => {
   return { ...await resolveDocument(relative, prefix === '/documents/' ? root : userRoot), relative };
 };
 
-// Discovery is the source of the browser entry point; its hash changes on updates.
-const discoverAction = async (extension) => {
-  const response = await fetch(`${collabora}/hosting/discovery`, { signal: AbortSignal.timeout(10000) });
-  if (!response.ok) throw fail(503, 'Le service de documents est indisponible.');
-  const xml = await response.text();
-  const actions = [...xml.matchAll(/<action\b[^>]*\/?\s*>/g)].map(([tag]) => {
-    const attrs = {};
-    for (const [, name, value] of tag.matchAll(/([\w-]+)="([^"]*)"/g)) {
-      attrs[name] = value.replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>')
-        .replace(/&quot;/g, '"').replace(/&apos;/g, "'");
-    }
-    return attrs;
-  });
-  const action = actions.find((item) => item.ext === extension && item.name === 'view')
-    || actions.find((item) => item.ext === extension && item.name === 'edit');
-  if (!action?.urlsrc) throw fail(415, 'Ce format ne peut pas être affiché par Collabora.');
-  const url = new URL(action.urlsrc.replace(/<[^>]*>/g, ''), collabora);
-  // Use the same-origin reverse proxy, never a Docker hostname in the browser.
-  return new URL(`${url.pathname}${url.search}`, 'http://portfolio.invalid');
-};
-
 const server = http.createServer(async (request, response) => {
   try {
     const url = new URL(request.url, 'http://documents');
@@ -85,52 +66,51 @@ const server = http.createServer(async (request, response) => {
 
     if (url.pathname === '/api/office/open') {
       const source = url.searchParams.get('path') || '';
-      const { relative } = await resolveSource(source);
+      const { filename, info, relative } = await resolveSource(source);
       const id = Buffer.from(source).toString('base64url');
       const expiry = Date.now() + lifetime;
-      const action = await discoverAction(officeExtension(relative));
-      action.searchParams.set('WOPISrc', `${wopiBase}/wopi/files/${id}`);
-      action.searchParams.set('permission', 'readonly');
-      action.searchParams.set('lang', 'fr');
+      const extension = officeExtension(relative);
+      const accessToken = issueToken(id, expiry);
+      const documentUrl = new URL(`/files/${id}`, documentsUrl);
+      documentUrl.searchParams.set('access_token', accessToken);
+      const config = {
+        document: {
+          fileType: extension,
+          key: createHash('sha256').update(`${source}:${info.size}:${info.mtimeMs}`).digest('hex'),
+          title: path.basename(filename),
+          url: documentUrl.toString(),
+          permissions: { edit: false, comment: false, review: false },
+        },
+        documentType: officeDocumentType(extension),
+        editorConfig: {
+          mode: 'view',
+          lang: 'fr',
+          user: { id: 'visitor', name: 'Visiteur' },
+        },
+      };
+      const signedConfig = { ...config, token: jwt(config) };
       const nonce = randomBytes(18).toString('base64');
       response.setHeader('Content-Type', 'text/html; charset=utf-8');
-      response.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'nonce-${nonce}'; form-action 'self'; frame-ancestors 'self'`);
-      response.end(`<!doctype html><html lang="fr"><meta charset="utf-8"><title>Lecture du document</title>
-        <form method="post" action="${escapeHtml(action.pathname + action.search)}">
-          <input type="hidden" name="access_token" value="${escapeHtml(issueToken(id, expiry))}">
-          <input type="hidden" name="access_token_ttl" value="${expiry}">
-          <noscript><button>Ouvrir le document</button></noscript>
-        </form><script nonce="${nonce}">document.forms[0].submit();</script></html>`);
+      response.setHeader('Content-Security-Policy', `default-src 'none'; script-src 'self' 'nonce-${nonce}'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self' data:; connect-src 'self' ws: wss:; frame-src 'self' blob: data:; worker-src 'self' blob:; frame-ancestors 'self'`);
+      const json = JSON.stringify(signedConfig).replace(/</g, '\\u003c');
+      response.end(`<!doctype html><html lang="fr" style="height:100%"><head><meta charset="utf-8"><title>Lecture du document</title></head>
+        <body style="margin:0;height:100%;overflow:hidden"><div id="office-editor"></div>
+        <script nonce="${nonce}" src="/onlyoffice/web-apps/apps/api/documents/api.js"></script>
+        <script nonce="${nonce}">const config = ${json}; new DocsAPI.DocEditor('office-editor', { ...config, width: '100%', height: '100%' });</script></body></html>`);
       return;
     }
 
-    const match = url.pathname.match(/^\/wopi\/files\/([A-Za-z0-9_-]+)(\/contents)?$/);
+    const match = url.pathname.match(/^\/files\/([A-Za-z0-9_-]+)$/);
     if (!match) throw fail(404, 'Page introuvable.');
-    const [, id, contents] = match;
+    const [, id] = match;
     if (!validToken(id, url.searchParams.get('access_token'))) throw fail(401, 'Session expirée ou invalide.');
     const source = Buffer.from(id, 'base64url').toString('utf8');
     const { filename, info, relative } = await resolveSource(source);
-    if (contents) {
-      response.setHeader('Content-Type', officeTypes[officeExtension(relative)]);
-      response.setHeader('Content-Length', info.size);
-      await pipeline(createReadStream(filename), response);
-      return;
-    }
-    response.setHeader('Content-Type', 'application/json');
-    response.end(JSON.stringify({
-      BaseFileName: path.basename(filename),
-      OwnerId: 'portfolio',
-      UserId: 'visitor',
-      UserFriendlyName: 'Visiteur',
-      Size: info.size,
-      Version: createHash('sha256').update(`${info.size}:${info.mtimeMs}`).digest('hex'),
-      LastModifiedTime: info.mtime.toISOString(),
-      UserCanWrite: false,
-      ReadOnly: true,
-      SupportsUpdate: false,
-      SupportsLocks: false,
-      UserCanNotWriteRelative: true,
-    }));
+    response.setHeader('Content-Type', officeTypes[officeExtension(relative)]);
+    response.setHeader('Content-Length', info.size);
+    response.setHeader('Content-Disposition', `inline; filename*=UTF-8''${encodeURIComponent(path.basename(filename))}`);
+    await pipeline(createReadStream(filename), response);
+    return;
   } catch (error) {
     if (response.headersSent) { response.destroy(); return; }
     response.statusCode = error.status || (error.code === 'ENOENT' ? 404 : 503);

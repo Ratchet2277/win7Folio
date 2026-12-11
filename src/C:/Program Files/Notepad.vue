@@ -14,7 +14,12 @@
 <script>
 import { rgba } from '@/styles/utils';
 import { props } from '@/utils/vue';
-import { resolveFileByPath, createNewFile, fileObject } from '@/services/fs';
+import {
+  resolveFileByPath,
+  createNewFile,
+  fileObject,
+  updateFileData,
+} from '@/services/fs';
 import { closeWindow, openDialog } from '@/services/wm';
 
 export default {
@@ -42,23 +47,30 @@ export default {
       closeWindow(this.wmId);
     },
     save() {
-      if (this.file) {
-        this.file.data = this.value;
+      try {
+        if (this.file) {
+          updateFileData(this.file.path, this.value);
+          openDialog({
+            type: 'info',
+            content: 'File Saved!',
+            buttons: ['OK'],
+          });
+        } else {
+          const fileName = `Text File ${Date.now()}.txt`;
+          const filePath = `C:/User/Documents/${fileName}`;
+          createNewFile(fileObject(filePath, 'text', this.value));
+          createNewFile(fileObject(`C:/User/Desktop/${fileName}`, 'shortcut', {
+            src: filePath,
+          }));
+          this.exit();
+        }
+      } catch (_error) {
         openDialog({
-          type: 'info',
-          content: 'File Saved!',
+          type: 'error',
+          title: 'Accès refusé',
+          content: 'Cet emplacement est en lecture seule.',
           buttons: ['OK'],
         });
-      } else {
-        const fileName = `Text File ${Date.now()}.txt`;
-        const filePath = `C:/User/Documents/${fileName}`;
-        createNewFile(fileObject(filePath, 'text', {
-          value: this.value,
-        }));
-        createNewFile(fileObject(`C:/User/Desktop/${fileName}`, 'shortcut', {
-          src: filePath,
-        }));
-        this.exit();
       }
     },
   },

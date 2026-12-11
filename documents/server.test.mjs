@@ -3,19 +3,23 @@ import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { createHmac } from 'node:crypto';
 import { mkdtemp, writeFile, mkdir, symlink, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+const testSecret = 'test-only-jwt-secret';
 const listen = async (server) => {
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   return server.address().port;
 };
 
-test('WOPI serves public documents with file-bound, read-only sessions', async (t) => {
-  const directory = await mkdtemp(path.join(tmpdir(), 'win7folio-wopi-'));
+const readConfig = (html) => JSON.parse(html.match(/const config = (.*); new DocsAPI/)[1]);
+
+test('OnlyOffice opens files through signed read-only sessions', async (t) => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'win7folio-onlyoffice-'));
   const root = path.join(directory, 'documents');
   const userRoot = path.join(directory, 'user-documents');
   await mkdir(root);
@@ -23,22 +27,23 @@ test('WOPI serves public documents with file-bound, read-only sessions', async (
   await writeFile(path.join(userRoot, 'CV été.docx'), 'user document');
   await writeFile(path.join(root, 'CV été.docx'), 'test document');
   await writeFile(path.join(root, 'other.docx'), 'other document');
+  await writeFile(path.join(root, 'report.xlsx'), 'spreadsheet');
   await writeFile(path.join(directory, 'private.docx'), 'private document');
   await symlink(path.join(directory, 'private.docx'), path.join(root, 'outside.docx'));
 
-  const discovery = http.createServer((request, response) => {
-    response.setHeader('Content-Type', 'text/xml');
-    response.end(`<wopi-discovery><net-zone><app name="writer">
-      <action name="edit" ext="docx" urlsrc="http://collabora:9980/browser/hash/cool.html?&amp;&lt;lang=UI_LLCC&amp;&gt;"/>
-      </app></net-zone></wopi-discovery>`);
-  });
-  const discoveryPort = await listen(discovery);
   const reservation = http.createServer();
   const port = await listen(reservation);
   await new Promise((resolve) => reservation.close(resolve));
+  const base = `http://127.0.0.1:${port}`;
   const child = spawn(process.execPath, [fileURLToPath(new URL('./server.mjs', import.meta.url))], {
-    env: { ...process.env, DOCUMENTS_ROOT: root, USER_DOCUMENTS_ROOT: userRoot, PORT: String(port),
-      COLLABORA_INTERNAL_URL: `http://127.0.0.1:${discoveryPort}` },
+    env: {
+      ...process.env,
+      DOCUMENTS_ROOT: root,
+      USER_DOCUMENTS_ROOT: userRoot,
+      DOCUMENTS_INTERNAL_URL: base,
+      ONLYOFFICE_JWT_SECRET: testSecret,
+      PORT: String(port),
+    },
     stdio: ['ignore', 'ignore', 'pipe'],
   });
   let diagnostics = '';
@@ -49,10 +54,8 @@ test('WOPI serves public documents with file-bound, read-only sessions', async (
       child.kill();
       await exited;
     }
-    await new Promise((resolve) => discovery.close(resolve));
     await rm(directory, { recursive: true, force: true });
   });
-  const base = `http://127.0.0.1:${port}`;
   let ready = false;
   for (let attempt = 0; attempt < 100; attempt += 1) {
     try { ready = (await fetch(`${base}/healthz`)).ok; } catch { /* starting */ }
@@ -64,54 +67,62 @@ test('WOPI serves public documents with file-bound, read-only sessions', async (
   const response = await open('/documents/CV%20%C3%A9t%C3%A9.docx');
   assert.equal(response.status, 200);
   const html = await response.text();
-  const action = new URL(html.match(/action="([^"]+)"/)[1].replaceAll('&amp;', '&'), base);
-  const token = html.match(/name="access_token" value="([^"]+)"/)[1];
-  const wopi = new URL(action.searchParams.get('WOPISrc'));
-  const file = `${base}${wopi.pathname}?access_token=${encodeURIComponent(token)}`;
+  const config = readConfig(html);
+  const documentUrl = new URL(config.document.url);
+  const token = documentUrl.searchParams.get('access_token');
 
-  await t.test('launches same-origin Collabora with read-only permission', () => {
-    assert.equal(action.origin, base);
-    assert.equal(action.pathname, '/browser/hash/cool.html');
-    assert.equal(action.searchParams.get('permission'), 'readonly');
-    assert.equal(action.searchParams.get('lang'), 'fr');
-    assert.match(response.headers.get('content-security-policy'), /form-action 'self'/);
+  await t.test('loads the same-origin OnlyOffice API with read-only configuration', () => {
+    assert.match(html, /src="\/onlyoffice\/web-apps\/apps\/api\/documents\/api\.js"/);
+    assert.equal(config.documentType, 'word');
+    assert.equal(config.document.fileType, 'docx');
+    assert.equal(config.document.title, 'CV été.docx');
+    assert.equal(config.editorConfig.mode, 'view');
+    assert.equal(config.editorConfig.lang, 'fr');
+    assert.deepEqual(config.document.permissions, { edit: false, comment: false, review: false });
+    assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'self'/);
   });
-  await t.test('CheckFileInfo declares read-only permissions', async () => {
-    const info = await (await fetch(file)).json();
-    assert.equal(info.BaseFileName, 'CV été.docx');
-    assert.equal(info.UserCanWrite, false);
-    assert.equal(info.ReadOnly, true);
-    assert.equal(info.SupportsUpdate, false);
-    assert.equal(info.Size, 13);
+  await t.test('configuration JWT is signed with the configured secret', () => {
+    const [header, payload, signature] = config.token.split('.');
+    const value = `${header}.${payload}`;
+    const expected = createHmac('sha256', testSecret).update(value).digest('base64url');
+    assert.equal(signature, expected);
+    assert.deepEqual(JSON.parse(Buffer.from(payload, 'base64url')), {
+      document: config.document,
+      documentType: config.documentType,
+      editorConfig: config.editorConfig,
+    });
   });
-  await t.test('GetFile transfers the exact file bytes', async () => {
-    const result = await fetch(`${base}${wopi.pathname}/contents?access_token=${encodeURIComponent(token)}`);
+  await t.test('document server can fetch the exact file bytes', async () => {
+    assert.equal(documentUrl.origin, base);
+    assert.match(documentUrl.pathname, /^\/files\//);
+    const result = await fetch(documentUrl);
     assert.equal(result.status, 200);
     assert.equal(await result.text(), 'test document');
     assert.match(result.headers.get('content-type'), /wordprocessingml/);
   });
+  await t.test('spreadsheet extensions map to OnlyOffice cell documents', async () => {
+    const spreadsheetResponse = await open('/documents/report.xlsx');
+    assert.equal(readConfig(await spreadsheetResponse.text()).documentType, 'cell');
+  });
   await t.test('write requests are rejected', async () => {
-    assert.equal((await fetch(file, { method: 'POST', body: 'overwrite' })).status, 405);
+    assert.equal((await fetch(documentUrl, { method: 'POST', body: 'overwrite' })).status, 405);
   });
   await t.test('missing and forged tokens are rejected', async () => {
-    assert.equal((await fetch(`${base}${wopi.pathname}`)).status, 401);
-    assert.equal((await fetch(`${file}tampered`)).status, 401);
+    assert.equal((await fetch(`${base}${documentUrl.pathname}`)).status, 401);
+    documentUrl.searchParams.set('access_token', `${token}tampered`);
+    assert.equal((await fetch(documentUrl)).status, 401);
   });
   await t.test('a token cannot be reused for another file', async () => {
-    const id = Buffer.from('/documents/other.docx').toString('base64url');
-    assert.equal((await fetch(`${base}/wopi/files/${id}?access_token=${token}`)).status, 401);
+    const otherConfig = readConfig(await (await open('/documents/other.docx')).text());
+    const otherUrl = new URL(otherConfig.document.url);
+    otherUrl.searchParams.set('access_token', token);
+    assert.equal((await fetch(otherUrl)).status, 401);
   });
-  await t.test('User/Document is served independently of public documents', async () => {
-    const result = await open('/user-documents/CV%20%C3%A9t%C3%A9.docx');
-    assert.equal(result.status, 200);
-    const markup = await result.text();
-    const actionUrl = new URL(markup.match(/action="([^"]+)"/)[1].replaceAll('&amp;', '&'), base);
-    const documentUrl = new URL(actionUrl.searchParams.get('WOPISrc'));
-    const userToken = markup.match(/name="access_token" value="([^"]+)"/)[1];
-    const contents = await fetch(`${base}${documentUrl.pathname}/contents?access_token=${userToken}`);
+  await t.test('user documents remain isolated and readable', async () => {
+    const userConfig = readConfig(await (await open('/user-documents/CV%20%C3%A9t%C3%A9.docx')).text());
+    const contents = await fetch(userConfig.document.url);
     assert.equal(contents.status, 200);
     assert.equal(await contents.text(), 'user document');
-    assert.equal((await fetch(`${base}${documentUrl.pathname}?access_token=${token}`)).status, 401);
     assert.equal((await open('/user-documents/../documents/CV%20%C3%A9t%C3%A9.docx')).status, 403);
   });
   await t.test('missing files, unsupported formats and external URLs are rejected', async () => {
@@ -123,11 +134,5 @@ test('WOPI serves public documents with file-bound, read-only sessions', async (
     assert.equal((await open('/documents/../private.docx')).status, 403);
     assert.equal((await open('/documents/%2e%2e/private.docx')).status, 403);
     assert.equal((await open('/documents/outside.docx')).status, 403);
-  });
-  await t.test('an unreachable Collabora produces a readable error', async () => {
-    await new Promise((resolve) => discovery.close(resolve));
-    const result = await open('/documents/CV été.docx');
-    assert.equal(result.status, 503);
-    assert.match(await result.text(), /indisponible/);
   });
 });

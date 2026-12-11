@@ -1,4 +1,7 @@
-import { markRaw, reactive } from 'vue';
+import { markRaw, reactive, toRaw, watch } from 'vue';
+import { applyOverlay, diffOverlay, isPathWritable } from '../../../../../shared/filesystem.mjs';
+
+export { isPathWritable };
 
 export const fileObject = (path, type, data) => ({
   path,
@@ -42,7 +45,14 @@ export const isPathExists = (path) => {
   return false;
 };
 
-export const createNewFile = (theFile) => {
+export const assertWritable = (path) => {
+  if (!isPathWritable(path)) {
+    throw new Error(`Access denied: ${path} is read-only.`);
+  }
+};
+
+export const createNewFile = (theFile, { system = false } = {}) => {
+  if (!system) assertWritable(theFile.path);
   if (files.list.find((fileItem) => fileItem.path === theFile.path)) {
     throw new Error(`${theFile.path} already exists!`);
   } else {
@@ -62,6 +72,7 @@ export const createNewFolder = (basePath) => {
     i += 1;
   } while (isPathExists(newFolderPath));
 
+  assertWritable(newFolderPath);
   const theFile = fileObject(newFolderPath, 'directory');
   return createNewFile(theFile);
 };
@@ -99,9 +110,10 @@ export const resolveFileRunner = (_thefile) => {
 };
 
 export const isPathsRelated = (pathBase, pathCheck) => pathBase === pathCheck
-  || getPathDir(pathCheck) === pathBase;
+  || String(pathCheck).startsWith(`${String(pathBase).replace(/\/+$/, '')}/`);
 
 export const deleteFileByPath = (path) => {
+  assertWritable(path);
   if (getPathDir(path) === '') {
     throw new Error('Cannot delete root directory files!');
   }
@@ -112,25 +124,14 @@ export const deleteFileByPath = (path) => {
   }
 };
 
-export const moveAndCopyCheck = (pathFrom, pathTo) => {
-  if (
-    getPathDir(pathFrom) === ''
-    || getPathDir(pathTo) === ''
-    || getPathDir(pathFrom).startsWith('C:/Windows/system')
-    || getPathDir(pathTo).startsWith('C:/Windows/system')
-  ) {
-    throw new Error('Cannot change system reserved directory files!');
-  }
-  return true;
-};
-
 export const moveFileByPath = (pathFrom, pathTo) => {
-  moveAndCopyCheck(pathFrom, pathTo);
-  for (let i = files.list.length - 1; i >= 0; i -= 1) {
-    if (isPathsRelated(pathTo, files.list[i].path)) {
-      deleteFileByPath(pathTo);
-    }
+  assertWritable(pathFrom);
+  assertWritable(pathTo);
+  if (pathFrom === pathTo) return true;
+  if (isPathsRelated(pathFrom, pathTo)) {
+    throw new Error('Cannot move a directory into itself.');
   }
+  if (isPathExists(pathTo)) deleteFileByPath(pathTo);
   for (let i = files.list.length - 1; i >= 0; i -= 1) {
     if (isPathsRelated(pathFrom, files.list[i].path)) {
       files.list[i].path = files.list[i].path.replace(pathFrom, pathTo);
@@ -140,13 +141,10 @@ export const moveFileByPath = (pathFrom, pathTo) => {
 };
 
 export const copyFileByPath = (pathFrom, pathTo) => {
-  moveAndCopyCheck(pathFrom, pathTo);
-  for (let i = files.list.length - 1; i >= 0; i -= 1) {
-    if (isPathsRelated(pathTo, files.list[i].path)) {
-      deleteFileByPath(pathTo);
-    }
-  }
+  assertWritable(pathTo);
+  if (isPathExists(pathTo)) deleteFileByPath(pathTo);
   const theFile = resolveFileByPath(pathFrom);
+  if (!theFile) throw new Error(`Cannot copy missing file: ${pathFrom}`);
   const clonedFile = {
     ...theFile,
     path: pathTo,
@@ -154,6 +152,54 @@ export const copyFileByPath = (pathFrom, pathTo) => {
   };
   createNewFile(clonedFile);
   return true;
+};
+
+export const updateFileData = (path, data) => {
+  assertWritable(path);
+  const theFile = resolveFileByPath(path);
+  if (!theFile) throw new Error(`Cannot update missing file: ${path}`);
+  theFile.data = typeof data === 'object' && data !== null ? markRaw(data) : data;
+  return theFile;
+};
+
+const cloneSerializable = (value) => JSON.parse(JSON.stringify(toRaw(value)));
+
+export const enablePersistence = async () => {
+  if (!globalThis.indexedDB) return;
+
+  let database;
+  try {
+    database = await new Promise((resolve, reject) => {
+      const request = indexedDB.open('win7folio-filesystem', 1);
+      request.onupgradeneeded = () => request.result.createObjectStore('state');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+
+    const storedOverlay = await new Promise((resolve, reject) => {
+      const request = database.transaction('state', 'readonly').objectStore('state').get('overlay');
+      request.onsuccess = () => resolve(request.result);
+      request.onerror = () => reject(request.error);
+    });
+    const base = cloneSerializable(files.list);
+    if (storedOverlay) files.list.splice(0, files.list.length, ...applyOverlay(files.list, storedOverlay));
+
+    let timer;
+    watch(files, () => {
+      clearTimeout(timer);
+      timer = setTimeout(() => {
+        try {
+          const overlay = diffOverlay(base, cloneSerializable(files.list));
+          const transaction = database.transaction('state', 'readwrite');
+          transaction.objectStore('state').put(overlay, 'overlay');
+        } catch (_error) {
+          // Persistence is optional; unsupported data stays in memory.
+        }
+      }, 250);
+    }, { deep: true });
+  } catch (_error) {
+    if (database) database.close();
+  }
 };
 
 export const searchFiles = (basePath, matcher, recursive = true) => getDirectoryFiles(

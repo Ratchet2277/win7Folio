@@ -27,6 +27,7 @@ import {
   fileObject,
   getPathName,
   isPathExists,
+  isPathWritable,
   copyFileByPath,
   moveFileByPath,
 } from '@/services/fs';
@@ -164,25 +165,27 @@ export default {
     openContextMenu(e) {
       const selectedFiles = this.getSelectedFiles();
       const isOnFile = this.isEventOnFile(e);
+      const canWriteHere = this.staticPath && isPathWritable(`${this.path}/New Item`);
+      const canWriteSelection = selectedFiles.length > 0
+        && selectedFiles.every((file) => isPathWritable(file.file.path));
       let contextMenuItems = [];
       if (!isOnFile) {
         this.unselectAll();
         contextMenuItems = [
           ...contextMenuItems,
           'Refresh',
-          ...(this.staticPath ? ['Create New Folder', 'Create New Text File'] : []),
-          ...(this.staticPath && (markedFiles.copyList.length || markedFiles.cutList.length) ? ['Paste'] : []),
+          ...(canWriteHere ? ['Create New Folder', 'Create New Text File'] : []),
+          ...(canWriteHere && (markedFiles.copyList.length || markedFiles.cutList.length) ? ['Paste'] : []),
           ...Object.keys(this.contextMenuExtras),
         ];
       } else {
         contextMenuItems = [
           ...contextMenuItems,
           'Open',
-          'Delete',
-          'Cut',
           'Copy',
+          ...(canWriteSelection ? ['Delete', 'Cut'] : []),
         ];
-        if (selectedFiles.length === 1) {
+        if (selectedFiles.length === 1 && canWriteSelection) {
           contextMenuItems = [
             ...contextMenuItems,
             'Rename',
@@ -194,7 +197,11 @@ export default {
         if (item === 'Open') {
           selectedFiles.forEach((file) => file.click(null));
         } else if (item === 'Delete') {
-          selectedFiles.forEach((file) => deleteFileByPath(file.file.path));
+          try {
+            selectedFiles.forEach((file) => deleteFileByPath(file.file.path));
+          } catch (_error) {
+            this.showAccessDenied();
+          }
         } else if (item === 'Refresh') {
           this.$el.classList.add('refreshing');
           this.$nextTick(() => {
@@ -203,10 +210,18 @@ export default {
             }, 100);
           });
         } else if (item === 'Create New Folder') {
-          createNewFolder(this.path);
+          try {
+            createNewFolder(this.path);
+          } catch (_error) {
+            this.showAccessDenied();
+          }
         } else if (item === 'Create New Text File') {
-          const dst = `${this.path}/Text File ${Date.now()}.txt`;
-          createNewFile(fileObject(dst, 'text'));
+          try {
+            const dst = `${this.path}/Text File ${Date.now()}.txt`;
+            createNewFile(fileObject(dst, 'text'));
+          } catch (_error) {
+            this.showAccessDenied();
+          }
         } else if (item === 'Rename') {
           selectedFiles.forEach((file) => file.startRename());
         } else if (item === 'Cut') {
@@ -220,6 +235,9 @@ export default {
           ])
             .then(() => {
               unmarkFiles();
+            })
+            .catch(() => {
+              this.showAccessDenied();
             });
         } else if (this.contextMenuExtras[item]) {
           if (typeof this.contextMenuExtras[item] === 'function') {
@@ -289,6 +307,14 @@ export default {
         file.selected = false;
       });
     },
+    showAccessDenied() {
+      openDialog({
+        type: 'error',
+        title: 'Accès refusé',
+        content: 'Cet emplacement est en lecture seule.',
+        buttons: ['OK'],
+      });
+    },
     async copyOrMoveFilesHere(action, listOfFiles) {
       if (!listOfFiles.length) return;
       const doActionOnSingleFile = async (filePath) => {
@@ -318,9 +344,9 @@ export default {
         actions[action](filePath, newPath, true);
       };
       try {
-        asyncEach(listOfFiles, doActionOnSingleFile);
-      } catch (_e) {
-        //
+        await asyncEach(listOfFiles, doActionOnSingleFile);
+      } catch (error) {
+        if (error.message !== 'canceled') this.showAccessDenied();
       }
     },
     addFileToRefs(el) {

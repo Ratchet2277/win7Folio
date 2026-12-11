@@ -6,3 +6,6 @@ dist
 
 # Documents personnels
 *.docx
+
+# Doom shareware data is supplied locally and must not be committed.
+doom-wasm/wad/DOOM1.WAD

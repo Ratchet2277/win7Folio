@@ -52,7 +52,7 @@ import {
   moveFileByPath,
   getPathDir,
 } from '@/services/fs';
-import { markedFiles, openFile } from '@/services/wm';
+import { markedFiles, openDialog, openFile } from '@/services/wm';
 import { inject, props } from '@/utils/vue';
 import { rgba } from '@/styles/utils';
 import { log } from '@/utils/log';
@@ -136,7 +136,16 @@ export default {
     },
     renameDone(isOk) {
       if (isOk) {
-        moveFileByPath(this.file.path, `${getPathDir(this.file.path)}/${this.renaming}`);
+        try {
+          moveFileByPath(this.file.path, `${getPathDir(this.file.path)}/${this.renaming}`);
+        } catch (_error) {
+          openDialog({
+            type: 'error',
+            title: 'Accès refusé',
+            content: 'Cet emplacement est en lecture seule.',
+            buttons: ['OK'],
+          });
+        }
       }
       this.renaming = false;
     },

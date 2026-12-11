@@ -25,3 +25,15 @@ export const officeTypes = {
 
 export const officeExtension = (name) => String(name).split('.').pop().toLowerCase();
 export const isOfficeDocument = (name) => Object.hasOwn(officeTypes, officeExtension(name));
+
+const officeDocumentTypes = {
+  word: ['doc', 'docm', 'docx', 'dot', 'dotx', 'odt', 'ott', 'rtf'],
+  cell: ['csv', 'ods', 'ots', 'xls', 'xlsx'],
+  slide: ['odp', 'otp', 'pot', 'potx', 'pps', 'ppsx', 'ppt', 'pptx'],
+  pdf: ['pdf'],
+};
+
+export const officeDocumentType = (extension) => {
+  const normalized = String(extension).replace(/^\./, '').toLowerCase();
+  return Object.keys(officeDocumentTypes).find((type) => officeDocumentTypes[type].includes(normalized));
+};
