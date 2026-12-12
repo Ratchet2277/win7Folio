@@ -1,2 +1,11 @@
-Created by Amir Momenian <nainemom@gmail.com>
+Created by Jérémy Saudemont <contact@jeremy-saudemont.fr>
+Repo Address: https://github.com/Ratchet2277/win7Folio
+
+Base on win7 by Amir Momenian <nainemom@gmail.com>
 Repo Address: https://github.com/nainemom/win7
+
+Doom-WASM by Cloudflare Inc.
+https://github.com/cloudflare/doom-wasm
+
+Document viewer by Only Office
+https://github.com/ONLYOFFICE/
