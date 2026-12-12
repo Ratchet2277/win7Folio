@@ -1,6 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { applyOverlay, diffOverlay, isPathWritable } from './filesystem.mjs';
+import {
+  applyOverlay,
+  diffOverlay,
+  initializeFileIndex,
+  isPathWritable,
+  loadDocumentIndex,
+  mergeFileIndex,
+} from './filesystem.mjs';
 
 test('only user folders and the D drive are writable', () => {
   assert.equal(isPathWritable('C:/User/Notes.txt'), true);
@@ -50,4 +57,47 @@ test('new base files are retained while stored edits take precedence', () => {
     { path: 'C:/User/Notes.txt', type: 'text', data: 'local edit' },
     { path: 'C:/User/New from build.txt', type: 'text', data: 'new base file' },
   ]);
+});
+
+test('runtime index entries override duplicate static paths', () => {
+  const staticFiles = [
+    { type: 'directory', path: 'C:/User/Documents' },
+    { type: 'file', path: 'C:/User/Documents/CV.docx', data: 'old source' },
+  ];
+  const index = [
+    { type: 'directory', path: 'C:/User/Documents' },
+    { type: 'file', path: 'C:/User/Documents/CV.docx', data: 'nas source' },
+    { type: 'file', path: 'C:/User/Documents/New.docx', data: 'new source' },
+  ];
+
+  assert.deepEqual(mergeFileIndex(staticFiles, index), [
+    { type: 'directory', path: 'C:/User/Documents' },
+    { type: 'file', path: 'C:/User/Documents/CV.docx', data: 'nas source' },
+    { type: 'file', path: 'C:/User/Documents/New.docx', data: 'new source' },
+  ]);
+});
+
+test('an unavailable document index initializes static files without enabling persistence', async () => {
+  const staticFiles = [{ type: 'directory', path: 'C:/Windows' }];
+  const initialized = [];
+  let persistenceEnabled = false;
+  const result = await initializeFileIndex({
+    staticFiles,
+    loadIndex: async () => { throw new Error('service unavailable'); },
+    initialize: (files) => initialized.push(...files),
+    enablePersistence: async () => { persistenceEnabled = true; },
+  });
+
+  assert.equal(result.available, false);
+  assert.match(result.error.message, /service unavailable/);
+  assert.deepEqual(initialized, staticFiles);
+  assert.equal(persistenceEnabled, false);
+});
+
+test('document index loader rejects unavailable or malformed responses', async () => {
+  await assert.rejects(loadDocumentIndex(async () => ({ ok: false, status: 503 })), /503/);
+  await assert.rejects(loadDocumentIndex(async () => ({
+    ok: true,
+    json: async () => ({ files: [{ type: 'file' }] }),
+  })), /Invalid document index/);
 });

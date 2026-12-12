@@ -1,0 +1,52 @@
+services:
+  portfolio:
+    image: ghcr.io/ratchet2277/win7folio-portfolio:stable
+    pull_policy: always
+    depends_on:
+      - doom-wasm
+      - documents
+    ports:
+      - "8081:80"
+    restart: unless-stopped
+    networks:
+      - portfolio
+
+  doom-wasm:
+    image: ghcr.io/ratchet2277/win7folio-doom-wasm:stable
+    pull_policy: always
+    volumes:
+      - type: bind
+        source: /mnt/HDDs/Applications/win7folio/wad/DOOM1.WAD
+        target: /usr/share/nginx/html/doom1.wad
+        read_only: true
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+    networks:
+      - portfolio
+
+  documents:
+    image: ghcr.io/ratchet2277/win7folio-documents:stable
+    pull_policy: always
+    user: "568:568"
+    environment:
+      NODE_ENV: production
+      ONLYOFFICE_JWT_SECRET: ""
+      ONLYOFFICE_PUBLIC_URL: https://onlyoffice.jeremy-saudemont.fr
+      DOCUMENTS_DOWNLOAD_URL: https://www.jeremy-saudemont.fr/api/documents/files
+      DOCUMENTS_INTERNAL_URL: http://documents:3000
+      DOCUMENTS_ROOT: /documents
+      USER_DOCUMENTS_ROOT: /documents
+    volumes:
+      - type: bind
+        source: /mnt/HDDs/Applications/win7folio/documents
+        target: /documents
+        read_only: true
+        bind:
+          create_host_path: false
+    restart: unless-stopped
+    networks:
+      - portfolio
+
+networks:
+  portfolio:

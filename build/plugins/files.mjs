@@ -41,15 +41,7 @@ const calculateFilesModule = () => {
         loadFiles(filePath);
         return;
       }
-      if (appPath.startsWith('C:/User/Document/') && isOfficeDocument(appPath)) {
-        const relative = appPath.slice('C:/User/Document/'.length);
-        exports.push({
-          type: 'file',
-          path: appPath,
-          data: JSON.stringify(`/user-documents/${relative.split('/').map(encodeURIComponent).join('/')}`),
-        });
-        return;
-      }
+      if (appPath.startsWith('C:/User/Document/')) return;
       const variableName = getFileHash(filePath);
       if (!filePath.endsWith('.vue')) {
         const dataType = getConvertDataType(filePath);
@@ -70,30 +62,6 @@ const calculateFilesModule = () => {
     });
   };
   loadFiles(filesDir);
-  const documentsDir = path.resolve(filesDir, '../public/documents');
-  const addDocumentDirectory = (directory) => {
-    if (!exports.some((entry) => entry.path === directory)) {
-      exports.push({ type: 'directory', path: directory });
-    }
-  };
-  const loadDocuments = (directory, segments = []) => {
-    const virtualPath = ['C:/User/Documents', ...segments].join('/');
-    addDocumentDirectory(virtualPath);
-    if (!fs.existsSync(directory)) return;
-    fs.readdirSync(directory, { withFileTypes: true }).forEach((entry) => {
-      const parts = [...segments, entry.name];
-      if (entry.isDirectory()) {
-        loadDocuments(path.join(directory, entry.name), parts);
-      } else if (entry.isFile() && isOfficeDocument(entry.name)) {
-        exports.push({
-          type: 'file',
-          path: ['C:/User/Documents', ...parts].join('/'),
-          data: JSON.stringify(`/documents/${parts.map(encodeURIComponent).join('/')}`),
-        });
-      }
-    });
-  };
-  loadDocuments(documentsDir);
   return {
     code: `${imports.map((item) => `import ${item.name} from ${JSON.stringify(item.from)};`).join(' ')}export default [${exports.map((item) => `
       { type: ${JSON.stringify(item.type)}, path: ${JSON.stringify(item.path)}, data: ${item.data} }`).join(',')}]`,

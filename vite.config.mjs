@@ -12,6 +12,7 @@ export default defineConfig({
     port: 5173,
     strictPort: true,
     proxy: {
+      '/api/documents': { target: 'http://documents:3000', changeOrigin: true },
       '/api/office': { target: 'http://documents:3000', changeOrigin: true },
       '/doom/': {
         target: 'http://doom-wasm',

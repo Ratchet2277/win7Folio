@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
 import { once } from 'node:events';
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { createHmac } from 'node:crypto';
 import { mkdtemp, writeFile, mkdir, symlink, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -24,10 +24,13 @@ test('OnlyOffice opens files through signed read-only sessions', async (t) => {
   const userRoot = path.join(directory, 'user-documents');
   await mkdir(root);
   await mkdir(userRoot);
+  await mkdir(path.join(root, 'Sous-dossier été'));
   await writeFile(path.join(userRoot, 'CV été.docx'), 'user document');
   await writeFile(path.join(root, 'CV été.docx'), 'test document');
   await writeFile(path.join(root, 'other.docx'), 'other document');
   await writeFile(path.join(root, 'report.xlsx'), 'spreadsheet');
+  await writeFile(path.join(root, 'Sous-dossier été', 'présentation.pptx'), 'nested document');
+  await writeFile(path.join(root, 'ignore.txt'), 'unsupported document');
   await writeFile(path.join(directory, 'private.docx'), 'private document');
   await symlink(path.join(directory, 'private.docx'), path.join(root, 'outside.docx'));
 
@@ -41,7 +44,10 @@ test('OnlyOffice opens files through signed read-only sessions', async (t) => {
       DOCUMENTS_ROOT: root,
       USER_DOCUMENTS_ROOT: userRoot,
       DOCUMENTS_INTERNAL_URL: base,
+      DOCUMENTS_DOWNLOAD_URL: `${base}/api/documents/files`,
+      ONLYOFFICE_PUBLIC_URL: 'https://onlyoffice.example.test',
       ONLYOFFICE_JWT_SECRET: testSecret,
+      NODE_ENV: 'test',
       PORT: String(port),
     },
     stdio: ['ignore', 'ignore', 'pipe'],
@@ -64,6 +70,20 @@ test('OnlyOffice opens files through signed read-only sessions', async (t) => {
   }
   assert.ok(ready, diagnostics);
   const open = (source) => fetch(`${base}/api/office/open?path=${encodeURIComponent(source)}`);
+  const indexResponse = await fetch(`${base}/api/documents/index`);
+  assert.equal(indexResponse.status, 200);
+  const documentIndex = await indexResponse.json();
+  await t.test('indexes supported documents recursively without escaping symlinks', () => {
+    const indexedByPath = new Map(documentIndex.files.map((file) => [file.path, file]));
+    assert.ok(indexedByPath.has('C:/User/Documents'));
+    assert.ok(indexedByPath.has('C:/User/Documents/Sous-dossier été'));
+    assert.equal(
+      indexedByPath.get('C:/User/Documents/Sous-dossier été/présentation.pptx').data,
+      JSON.stringify('/documents/Sous-dossier%20%C3%A9t%C3%A9/pr%C3%A9sentation.pptx'),
+    );
+    assert.equal(indexedByPath.has('C:/User/Documents/ignore.txt'), false);
+    assert.equal(indexedByPath.has('C:/User/Documents/outside.docx'), false);
+  });
   const response = await open('/documents/CV%20%C3%A9t%C3%A9.docx');
   assert.equal(response.status, 200);
   const html = await response.text();
@@ -71,8 +91,8 @@ test('OnlyOffice opens files through signed read-only sessions', async (t) => {
   const documentUrl = new URL(config.document.url);
   const token = documentUrl.searchParams.get('access_token');
 
-  await t.test('loads the same-origin OnlyOffice API with read-only configuration', () => {
-    assert.match(html, /src="\/onlyoffice\/web-apps\/apps\/api\/documents\/api\.js"/);
+  await t.test('loads the configured remote OnlyOffice API with read-only configuration', () => {
+    assert.match(html, /src="https:\/\/onlyoffice\.example\.test\/web-apps\/apps\/api\/documents\/api\.js"/);
     assert.equal(config.documentType, 'word');
     assert.equal(config.document.fileType, 'docx');
     assert.equal(config.document.title, 'CV été.docx');
@@ -80,6 +100,9 @@ test('OnlyOffice opens files through signed read-only sessions', async (t) => {
     assert.equal(config.editorConfig.lang, 'fr');
     assert.deepEqual(config.document.permissions, { edit: false, comment: false, review: false });
     assert.match(response.headers.get('content-security-policy'), /frame-ancestors 'self'/);
+    assert.match(response.headers.get('content-security-policy'), /script-src[^;]*https:\/\/onlyoffice\.example\.test/);
+    assert.match(response.headers.get('content-security-policy'), /connect-src[^;]*https:\/\/onlyoffice\.example\.test/);
+    assert.match(response.headers.get('content-security-policy'), /frame-src[^;]*https:\/\/onlyoffice\.example\.test/);
   });
   await t.test('configuration JWT is signed with the configured secret', () => {
     const [header, payload, signature] = config.token.split('.');
@@ -94,7 +117,7 @@ test('OnlyOffice opens files through signed read-only sessions', async (t) => {
   });
   await t.test('document server can fetch the exact file bytes', async () => {
     assert.equal(documentUrl.origin, base);
-    assert.match(documentUrl.pathname, /^\/files\//);
+    assert.match(documentUrl.pathname, /^\/api\/documents\/files\//);
     const result = await fetch(documentUrl);
     assert.equal(result.status, 200);
     assert.equal(await result.text(), 'test document');
@@ -135,4 +158,33 @@ test('OnlyOffice opens files through signed read-only sessions', async (t) => {
     assert.equal((await open('/documents/%2e%2e/private.docx')).status, 403);
     assert.equal((await open('/documents/outside.docx')).status, 403);
   });
+});
+
+test('production requires a shared secret and HTTPS OnlyOffice download origins', async () => {
+  const directory = await mkdtemp(path.join(tmpdir(), 'win7folio-config-'));
+  const serverPath = fileURLToPath(new URL('./server.mjs', import.meta.url));
+  const runWith = (overrides) => spawnSync(process.execPath, [serverPath], {
+    env: {
+      ...process.env,
+      DOCUMENTS_ROOT: directory,
+      NODE_ENV: 'production',
+      ONLYOFFICE_JWT_SECRET: testSecret,
+      ONLYOFFICE_PUBLIC_URL: 'https://onlyoffice.example.test',
+      DOCUMENTS_DOWNLOAD_URL: 'https://www.example.test/api/documents/files',
+      ...overrides,
+    },
+    encoding: 'utf8',
+    timeout: 5000,
+  });
+  try {
+    const missingSecret = runWith({ ONLYOFFICE_JWT_SECRET: '' });
+    assert.notEqual(missingSecret.status, 0);
+    assert.match(missingSecret.stderr, /ONLYOFFICE_JWT_SECRET is required/);
+
+    const insecureDownload = runWith({ DOCUMENTS_DOWNLOAD_URL: 'http://www.example.test/api/documents/files' });
+    assert.notEqual(insecureDownload.status, 0);
+    assert.match(insecureDownload.stderr, /DOCUMENTS_DOWNLOAD_URL must use HTTPS/);
+  } finally {
+    await rm(directory, { recursive: true, force: true });
+  }
 });

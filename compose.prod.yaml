@@ -9,8 +9,10 @@ services:
   doom-wasm:
     restart: unless-stopped
 
-  onlyoffice:
-    restart: unless-stopped
-
   documents:
+    environment:
+      NODE_ENV: production
+      ONLYOFFICE_JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:?Set ONLYOFFICE_JWT_SECRET for production}
+      ONLYOFFICE_PUBLIC_URL: ${ONLYOFFICE_PUBLIC_URL:-https://onlyoffice.jeremy-saudemont.fr}
+      DOCUMENTS_DOWNLOAD_URL: ${DOCUMENTS_DOWNLOAD_URL:-https://www.jeremy-saudemont.fr/api/documents/files}
     restart: unless-stopped

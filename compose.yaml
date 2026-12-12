@@ -9,7 +9,6 @@ services:
     depends_on:
       - doom-wasm
       - documents
-      - onlyoffice
     networks:
       - portfolio
 
@@ -19,6 +18,13 @@ services:
       dockerfile: Dockerfile
     ports:
       - "${DOOM_PORT:-8080}:80"
+    volumes:
+      - type: bind
+        source: ${DOOM_WAD_PATH:-./doom-wasm/wad/DOOM1.WAD}
+        target: /usr/share/nginx/html/doom1.wad
+        read_only: true
+        bind:
+          create_host_path: false
     networks:
       - portfolio
 
@@ -28,28 +34,18 @@ services:
       dockerfile: documents/Dockerfile
     environment:
       ONLYOFFICE_JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:-win7folio-development-secret}
+      ONLYOFFICE_PUBLIC_URL: ${ONLYOFFICE_PUBLIC_URL:-/onlyoffice}
+      DOCUMENTS_DOWNLOAD_URL: ${DOCUMENTS_DOWNLOAD_URL:-}
       DOCUMENTS_INTERNAL_URL: http://documents:3000
-      USER_DOCUMENTS_ROOT: /source/C:/User/Document
+      DOCUMENTS_ROOT: /documents
+      USER_DOCUMENTS_ROOT: /documents
     volumes:
-      - ./public/documents:/documents:ro
       - type: bind
-        source: ./src
-        target: /source
+        source: ${DOCUMENTS_PATH:-./public/documents}
+        target: /documents
         read_only: true
-    networks:
-      - portfolio
-
-  onlyoffice:
-    build:
-      context: ./onlyoffice
-      dockerfile: Dockerfile
-    environment:
-      JWT_ENABLED: "true"
-      JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:-win7folio-development-secret}
-      ALLOW_PRIVATE_IP_ADDRESS: "true"
-      WELCOME_PAGE_ENABLED: "false"
-    ports:
-      - "${ONLYOFFICE_PORT:-9980}:80"
+        bind:
+          create_host_path: false
     networks:
       - portfolio
 

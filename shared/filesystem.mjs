@@ -41,3 +41,44 @@ export const applyOverlay = (base, overlay = {}) => {
   (overlay.files || []).forEach((file) => currentByPath.set(file.path, file));
   return [...currentByPath.values()];
 };
+
+export const mergeFileIndex = (files, index) => {
+  const filesByPath = new Map();
+  [...files, ...index].forEach((file) => {
+    if (!file || typeof file.path !== 'string') throw new TypeError('Invalid file index entry.');
+    filesByPath.set(file.path, file);
+  });
+  return [...filesByPath.values()];
+};
+
+export const loadDocumentIndex = async (fetcher = fetch) => {
+  const response = await fetcher('/api/documents/index', { cache: 'no-store' });
+  if (!response.ok) throw new Error(`Document index request failed: ${response.status}`);
+
+  const index = await response.json();
+  if (!Array.isArray(index.files) || index.files.some((file) => (
+    !file || !['directory', 'file'].includes(file.type) || typeof file.path !== 'string'
+  ))) {
+    throw new TypeError('Invalid document index.');
+  }
+  return index.files;
+};
+
+export const initializeFileIndex = async ({
+  staticFiles,
+  loadIndex,
+  initialize,
+  enablePersistence,
+}) => {
+  let index;
+  try {
+    index = await loadIndex();
+  } catch (error) {
+    initialize(staticFiles);
+    return { available: false, error };
+  }
+
+  initialize(mergeFileIndex(staticFiles, index));
+  await enablePersistence();
+  return { available: true };
+};

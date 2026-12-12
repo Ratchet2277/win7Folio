@@ -1,4 +1,18 @@
 services:
+  onlyoffice:
+    build:
+      context: ./onlyoffice
+      dockerfile: Dockerfile
+    environment:
+      JWT_ENABLED: "true"
+      JWT_SECRET: ${ONLYOFFICE_JWT_SECRET:-win7folio-development-secret}
+      ALLOW_PRIVATE_IP_ADDRESS: "true"
+      WELCOME_PAGE_ENABLED: "false"
+    ports:
+      - "${ONLYOFFICE_PORT:-9980}:80"
+    networks:
+      - portfolio
+
   documents:
     command: node --watch documents/server.mjs
     volumes:

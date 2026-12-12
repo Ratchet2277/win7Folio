@@ -2,4 +2,8 @@ node_modules
 dist
 .git
 .idea
+.junie/
 *.log
+public/documents/
+src/C:/User/Document/
+doom-wasm/wad/
